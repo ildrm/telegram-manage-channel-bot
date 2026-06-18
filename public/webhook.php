@@ -19,8 +19,23 @@ ini_set('display_errors', '0');
 ini_set('log_errors', '1');
 ini_set('error_log', dirname(__DIR__) . '/storage/logs/error.log');
 
+/**
+ * Guard the administrative endpoints (setup/info) behind a shared secret.
+ * Fails closed: if SETUP_SECRET is not configured, these endpoints are denied.
+ */
+function requireSetupSecret(): void
+{
+    $secret = Config::getInstance()->get('SETUP_SECRET');
+    $provided = (string) ($_GET['secret'] ?? '');
+    if (!$secret || !hash_equals((string) $secret, $provided)) {
+        http_response_code(403);
+        exit('❌ Forbidden');
+    }
+}
+
 // Handle setup request
 if (isset($_GET['setup']) && $_GET['setup'] === '1') {
+    requireSetupSecret();
     try {
         $bot = new Bot();
         
@@ -43,6 +58,7 @@ if (isset($_GET['setup']) && $_GET['setup'] === '1') {
 
 // Handle webhook info request
 if (isset($_GET['info'])) {
+    requireSetupSecret();
     try {
         $bot = new Bot();
         $info = $bot->getWebhookInfo();
