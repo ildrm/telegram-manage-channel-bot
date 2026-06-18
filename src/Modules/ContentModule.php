@@ -451,8 +451,32 @@ class ContentModule implements PluginInterface
     /**
      * Create and publish post
      */
+    /**
+     * Authorize that a user may manage (post to / edit in) a channel.
+     *
+     * Enforced inside every handler that acts on a channel or post, because
+     * callback_data is client-controllable and must never be trusted as proof
+     * of access. Sends a denial message and returns false when not allowed.
+     */
+    private function authorizeChannel(Container $container, int $userId, int $chatId, int $channelId): bool
+    {
+        $authService = $container->make(AuthorizationService::class);
+
+        if ($authService->userOwnsChannel($userId, $channelId)
+            || $authService->userHasPermission($userId, $channelId, 'post.create')) {
+            return true;
+        }
+
+        $container->make(Client::class)->send($chatId, "❌ Access denied");
+        return false;
+    }
+
     private function createPost(Container $container, int $userId, int $chatId, int $channelId, array $data): void
     {
+        if (!$this->authorizeChannel($container, $userId, $chatId, $channelId)) {
+            return;
+        }
+
         $telegram = $container->make(Client::class);
         $postService = $container->make(PostService::class);
         $channelService = $container->make(ChannelService::class);
@@ -603,6 +627,10 @@ class ContentModule implements PluginInterface
      */
     private function showPosts(Container $container, int $userId, int $chatId, int $channelId, int $offset, ?int $messageId = null): void
     {
+        if (!$this->authorizeChannel($container, $userId, $chatId, $channelId)) {
+            return;
+        }
+
         $postService = $container->make(PostService::class);
         $channelService = $container->make(ChannelService::class);
         $telegram = $container->make(Client::class);
@@ -695,6 +723,10 @@ class ContentModule implements PluginInterface
             return;
         }
 
+        if (!$this->authorizeChannel($container, $userId, $chatId, (int)$post['channel_id'])) {
+            return;
+        }
+
         $channel = $channelService->getChannel($post['channel_id']);
 
         $text = "📋 <b>Post Details</b>\n\n";
@@ -737,6 +769,10 @@ class ContentModule implements PluginInterface
 
         if (!$post) {
             $telegram->send($chatId, "❌ Post not found");
+            return;
+        }
+
+        if (!$this->authorizeChannel($container, $userId, $chatId, (int)$post['channel_id'])) {
             return;
         }
 
@@ -789,6 +825,13 @@ class ContentModule implements PluginInterface
             return;
         }
 
+        // Authorize against, and pin to, the post's real channel — never the
+        // client-supplied channel id.
+        $channelId = (int)$post['channel_id'];
+        if (!$this->authorizeChannel($container, $userId, $chatId, $channelId)) {
+            return;
+        }
+
         try {
             $result = $telegram->pinChatMessage([
                 'chat_id' => $channelId,
@@ -822,6 +865,12 @@ class ContentModule implements PluginInterface
             return;
         }
 
+        // Authorize against, and unpin from, the post's real channel.
+        $channelId = (int)$post['channel_id'];
+        if (!$this->authorizeChannel($container, $userId, $chatId, $channelId)) {
+            return;
+        }
+
         try {
             $result = $telegram->unpinChatMessage([
                 'chat_id' => $channelId,
@@ -844,6 +893,10 @@ class ContentModule implements PluginInterface
      */
     private function createPoll(Container $container, int $userId, int $chatId, array $data, string $optionsText): void
     {
+        if (!$this->authorizeChannel($container, $userId, $chatId, (int)$data['channel_id'])) {
+            return;
+        }
+
         $telegram = $container->make(Client::class);
         $postService = $container->make(PostService::class);
         $userService = $container->make(UserService::class);

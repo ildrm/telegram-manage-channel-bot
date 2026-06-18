@@ -65,7 +65,7 @@ class AuthorizationService
 
         $result = $this->db->fetchOne($sql, [$userId, $channelId, $permission]);
         
-        $has Permission = $result !== null;
+        $hasPermission = $result !== null;
         $this->permissionCache[$cacheKey] = $hasPermission;
         
         return $hasPermission;
