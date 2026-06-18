@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Database\Database;
+use App\Support\SafeHttp;
 
 /**
  * RSS Service
@@ -104,13 +105,16 @@ class RSSService
     public function fetchFeedItems(string $feedUrl): array
     {
         try {
-            $xml = @file_get_contents($feedUrl);
-            
+            // SafeHttp blocks file://, internal hosts and metadata endpoints.
+            $xml = SafeHttp::fetch($feedUrl);
+
             if (!$xml) {
                 return [];
             }
 
-            $feed = @simplexml_load_string($xml);
+            // LIBXML_NONET blocks network access for any external entities;
+            // libxml 2.9+ (PHP 7.4+) does not load them by default. Guards XXE.
+            $feed = @simplexml_load_string($xml, \SimpleXMLElement::class, LIBXML_NONET);
             
             if (!$feed) {
                 return [];

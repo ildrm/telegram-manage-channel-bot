@@ -165,8 +165,11 @@ All settings are defined in `.env`:
 | `DB_USERNAME` | Database user | root |
 | `DB_PASSWORD` | Database password | - |
 | `TIMEZONE` | Default timezone | UTC |
-| `RATE_LIMIT_ACTIONS` | Max actions per minute | 30 |
+| `RATE_LIMIT_ACTIONS` | Max actions per window (0 disables) | 30 |
 | `RATE_LIMIT_WINDOW` | Rate limit window (seconds) | 60 |
+| `WEBHOOK_SECRET` | Telegram `X-Telegram-Bot-Api-Secret-Token` value | - |
+| `SETUP_SECRET` | Secret for `?setup` / `?info` admin endpoints | - |
+| `API_KEYS` | REST API keys as `key:user_id` pairs (empty = API off) | - |
 | `ENABLE_RSS` | Enable RSS feeds | true |
 | `ENABLE_SUBSCRIPTIONS` | Enable subscription tiers | false |
 | `ENABLE_AI_FEATURES` | Enable AI capabilities | false |
@@ -211,12 +214,15 @@ The bot uses an event dispatcher for loose coupling:
 
 ### Set Webhook
 
-Visit in your browser:
+The setup and info endpoints are protected. Set `SETUP_SECRET` in your `.env`,
+then visit in your browser:
 ```
-https://yourdomain.com/webhook.php?setup=1
+https://yourdomain.com/webhook.php?setup=1&secret=YOUR_SETUP_SECRET
 ```
 
 You should see: "✅ Webhook set successfully!"
+
+> Without a matching `SETUP_SECRET`, `?setup` and `?info` return `403 Forbidden`.
 
 ### Bot Commands
 
@@ -292,14 +298,25 @@ All tables use:
 
 ## 🔐 Security
 
-- ✅ Multi-tenant isolation
+- ✅ Multi-tenant isolation — channel ownership/permission is re-checked
+  server-side in every callback and API handler (callback data is never
+  trusted as proof of access)
 - ✅ RBAC with granular permissions
-- ✅ Rate limiting per user
-- ✅ Complete audit logging
-- ✅ Input sanitization
+- ✅ Per-user rate limiting, enforced centrally on every user-initiated update
+  (`RATE_LIMIT_ACTIONS` / `RATE_LIMIT_WINDOW`; set actions to `0` to disable)
+- ✅ SSRF protection — all fetches of user-supplied URLs (RSS, web scraping)
+  go through a guard that allows only `http(s)`, blocks private/loopback/
+  link-local/metadata IPs, pins the resolved IP (anti-rebinding) and disables
+  redirects; XML is parsed with `LIBXML_NONET` to prevent XXE
+- ✅ Authenticated REST API — keys are resolved from `API_KEYS` with a
+  constant-time compare and **fail closed** when unconfigured
+- ✅ Protected admin webhook endpoints (`?setup` / `?info` require `SETUP_SECRET`)
 - ✅ SQL injection protection (PDO prepared statements)
-- ✅ HTTPS-only webhooks
-- ✅ Token encryption (env-based)
+- ✅ HTTPS-only webhooks with optional `WEBHOOK_SECRET` header verification
+- ✅ Complete audit logging
+
+> ⚠️ The `sqlite` driver is **not** currently supported end-to-end — several
+> queries use MySQL-only syntax. Use MySQL/MariaDB in production.
 
 ## 🧪 Testing
 

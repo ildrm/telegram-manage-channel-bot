@@ -5,6 +5,8 @@ namespace App\Telegram;
 
 use App\Core\Container;
 use App\Core\PluginManager;
+use App\Core\Config;
+use App\Services\UserService;
 
 /**
  * Update Handler
@@ -27,6 +29,11 @@ class UpdateHandler
      */
     public function handle(array $update): void
     {
+        // Throttle direct user actions before doing any work.
+        if (!$this->passesRateLimit($update)) {
+            return;
+        }
+
         // Dispatch general update event
         $this->pluginManager->dispatch('update.received', $update, $this->container);
 
@@ -202,6 +209,54 @@ class UpdateHandler
     private function handlePollAnswer(array $answer, array $update): void
     {
         $this->pluginManager->dispatch('poll_answer', $answer, $update, $this->container);
+    }
+
+    /**
+     * Apply per-user rate limiting to direct user actions.
+     *
+     * Returns false (and drops the update) when the user is over the limit.
+     * Channel posts, member updates and polls are system events and are not
+     * throttled. Set RATE_LIMIT_ACTIONS to 0 to disable.
+     */
+    private function passesRateLimit(array $update): bool
+    {
+        $userInitiated = isset($update['message'])
+            || isset($update['callback_query'])
+            || isset($update['inline_query']);
+
+        if (!$userInitiated) {
+            return true;
+        }
+
+        $user = self::getUser($update);
+        if (!$user || !isset($user['id'])) {
+            return true;
+        }
+
+        $config = $this->container->make(Config::class);
+        $limit = $config->getInt('RATE_LIMIT_ACTIONS', 30);
+        $window = $config->getInt('RATE_LIMIT_WINDOW', 60);
+
+        if ($limit <= 0) {
+            return true; // disabled
+        }
+
+        $userService = $this->container->make(UserService::class);
+        if ($userService->checkRateLimit((int) $user['id'], $limit, $window)) {
+            return true;
+        }
+
+        // Over the limit. Acknowledge button presses so the client stops
+        // spinning, but otherwise silently drop the update to avoid spam.
+        if (isset($update['callback_query']['id'])) {
+            $this->container->make(Client::class)->answer(
+                (string) $update['callback_query']['id'],
+                "⏳ You're doing that too fast. Please slow down.",
+                true
+            );
+        }
+
+        return false;
     }
 
     /**

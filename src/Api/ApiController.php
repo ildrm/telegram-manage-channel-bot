@@ -4,22 +4,28 @@ declare(strict_types=1);
 namespace App\Api;
 
 use App\Core\Container;
+use App\Core\Config;
+use App\Services\AuthorizationService;
 use App\Services\ChannelService;
 use App\Services\PostService;
 use App\Services\UserService;
 
 /**
  * REST API Controller
- * 
+ *
  * Provides programmatic access to bot features
  */
 class ApiController
 {
     private Container $container;
 
+    /** @var array<string,int> map of API key => owning Telegram user id */
+    private array $apiKeys = [];
+
     public function __construct(Container $container)
     {
         $this->container = $container;
+        $this->apiKeys = $this->loadApiKeys();
     }
 
     /**
@@ -27,12 +33,13 @@ class ApiController
      */
     public function handle(string $method, string $endpoint, array $data, string $apiKey): array
     {
-        // Verify API key
-        if (!$this->verifyApiKey($apiKey)) {
+        // Resolve the API key to a user. Fails closed: if no keys are
+        // configured, or the key is unknown, the request is rejected.
+        $userId = $this->getUserFromApiKey($apiKey);
+
+        if ($userId === null) {
             return $this->error('Invalid API key', 401);
         }
-
-        $userId = $this->getUserFromApiKey($apiKey);
 
         // Route to appropriate handler
         switch ($endpoint) {
@@ -75,6 +82,10 @@ class ApiController
             return $this->error('Missing required fields', 400);
         }
 
+        if (!$this->userCanPost($userId, (int)$data['channel_id'])) {
+            return $this->error('Access denied for this channel', 403);
+        }
+
         $telegram = $this->container->make(\App\Telegram\Client::class);
         $postService = $this->container->make(PostService::class);
 
@@ -110,6 +121,10 @@ class ApiController
             return $this->error('channel_id required', 400);
         }
 
+        if (!$this->userCanPost($userId, (int)$params['channel_id'])) {
+            return $this->error('Access denied for this channel', 403);
+        }
+
         $postService = $this->container->make(PostService::class);
         $posts = $postService->getChannelPosts($params['channel_id'], 0, 50);
 
@@ -123,6 +138,10 @@ class ApiController
     {
         if (!isset($data['channel_id']) || !isset($data['content']) || !isset($data['schedule_time'])) {
             return $this->error('Missing required fields', 400);
+        }
+
+        if (!$this->userCanPost($userId, (int)$data['channel_id'])) {
+            return $this->error('Access denied for this channel', 403);
         }
 
         $postService = $this->container->make(PostService::class);
@@ -148,23 +167,62 @@ class ApiController
     }
 
     /**
-     * Verify API key
+     * Load the configured API keys.
+     *
+     * Keys are read from the API_KEYS env value as a comma-separated list of
+     * "key:user_id" pairs, e.g. API_KEYS="abc...:12345,def...:67890".
+     * No configuration means the API is disabled (fails closed).
+     *
+     * @return array<string,int>
      */
-    private function verifyApiKey(string $apiKey): bool
+    private function loadApiKeys(): array
     {
-        // In production, verify against database
-        // For now, simple check
-        return !empty($apiKey) && strlen($apiKey) >= 32;
+        $config = $this->container->make(Config::class);
+        $raw = (string) $config->get('API_KEYS', '');
+
+        $keys = [];
+        foreach (array_filter(array_map('trim', explode(',', $raw))) as $pair) {
+            $sep = strrpos($pair, ':');
+            if ($sep === false) {
+                continue;
+            }
+            $key = substr($pair, 0, $sep);
+            $userId = (int) substr($pair, $sep + 1);
+            if ($key !== '' && $userId > 0) {
+                $keys[$key] = $userId;
+            }
+        }
+
+        return $keys;
     }
 
     /**
-     * Get user ID from API key
+     * Resolve an API key to its owning user id using a constant-time compare.
+     * Returns null when the key is empty or unknown.
      */
-    private function getUserFromApiKey(string $apiKey): int
+    private function getUserFromApiKey(string $apiKey): ?int
     {
-        // In production, look up in database
-        // For now, return a test user ID
-        return 123456; // This should be replaced with actual lookup
+        if ($apiKey === '') {
+            return null;
+        }
+
+        foreach ($this->apiKeys as $key => $userId) {
+            if (hash_equals($key, $apiKey)) {
+                return $userId;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Check whether a user may publish to a given channel.
+     */
+    private function userCanPost(int $userId, int $channelId): bool
+    {
+        $authService = $this->container->make(AuthorizationService::class);
+        return $authService->userOwnsChannel($userId, $channelId)
+            || $authService->userHasPermission($userId, $channelId, 'post.create');
     }
 
     /**

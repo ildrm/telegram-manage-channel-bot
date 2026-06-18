@@ -3,9 +3,11 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Support\SafeHttp;
+
 /**
  * Web Scraper Service
- * 
+ *
  * Extract content from websites
  */
 class WebScraperService
@@ -44,17 +46,8 @@ class WebScraperService
 
     private function fetchUrl(string $url): ?string
     {
-        $ch = curl_init($url);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-        curl_setopt($ch, CURLOPT_USERAGENT, 'Mozilla/5.0 (compatible; TelegramBot/1.0)');
-        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
-        
-        $html = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-
-        return ($httpCode === 200) ? $html : null;
+        // Routed through SafeHttp to prevent SSRF against internal/metadata hosts.
+        return SafeHttp::fetch($url);
     }
 
     private function extractTitle(string $html): string
